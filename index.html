@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Household Money</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{background:#f6f5f1;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1f2a24}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useMemo, useEffect, useRef } = React;
+const SB_URL = "https://zyedvlpvfpwiabwctnfj.supabase.co";
+const SB_KEY = "sb_publishable_eOu0pREdDHUCactBMiVttA_jhDYg7d2";
+const mem = {};
+const safeStorage = {
+  getItem:k=>{ try { return localStorage.getItem(k); } catch(e){ return mem[k]??null; } },
+  setItem:(k,v)=>{ try { localStorage.setItem(k,v); } catch(e){ mem[k]=v; } },
+  removeItem:k=>{ try { localStorage.removeItem(k); } catch(e){ delete mem[k]; } }
+};
+const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth:{ storage:safeStorage, persistSession:true, autoRefreshToken:true, detectSessionInUrl:true } });
+const CATS = { "Groceries":["🛒",8000], "Dining Out":["🍽️",2500], "Housing & Bills":["🏠",20000], "Transport":["🚆",2500], "Kids/Family":["🧸",4000], "Shopping":["🛍️",3000], "Subscriptions":["📺",800] };
+const CURS = ["CZK","EUR","USD"];
+const RATES = { CZK:1, EUR:25.2, USD:23.4 };
+const iso = (off=0) => { const d=new Date(); d.setDate(d.getDate()-off); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
+const daysAgo = s => Math.round((new Date(iso(0)) - new Date(s)) / 864e5);
+const money = (n,c) => new Intl.NumberFormat("en",{style:"currency",currency:c,maximumFractionDigits:c==="CZK"?0:2}).format(n);
+const S = [[0,1840,"CZK","Groceries","m1","Weekly shop"],[0,5.2,"EUR","Dining Out","m2","Latte"],[1,89,"CZK","Dining Out","m2","Coffee"],[2,12.99,"USD","Subscriptions","joint","Streaming"],[3,62,"CZK","Dining Out","m1","Bakery"],[4,38,"EUR","Transport","m1","Train tickets"],[5,3400,"CZK","Kids/Family","m2","School trip"],[6,74,"USD","Shopping","m2","Online order"],[8,1450,"CZK","Groceries","m1","Market"],[9,38,"EUR","Dining Out","joint","Dinner out"],[10,16200,"CZK","Housing & Bills","joint","Rent share"],[12,55,"CZK","Dining Out","m2","Pastry"]];
+const sample = () => ({
+  names:{m1:"Member 1",m2:"Member 2",joint:"Joint"}, rates:{...RATES}, budgets:Object.fromEntries(Object.entries(CATS).map(([k,v])=>[k,v[1]])),
+  tx: S.map(([o,a,c,cat,by,note],i)=>({id:"s"+i,date:iso(o),amount:a,currency:c,rate:RATES[c],czk:Math.round(a*RATES[c]*100)/100,category:cat,by,note}))
+});
+const DEF = { names:{m1:"Member 1",m2:"Member 2",joint:"Joint"}, rates:{...RATES}, budgets:Object.fromEntries(Object.entries(CATS).map(([k,v])=>[k,v[1]])) };
+const rowToTx = r => ({ id:r.id, date:r.occurred_on, amount:Number(r.amount), currency:r.currency, rate:Number(r.rate), czk:Number(r.amount_primary), category:r.category, by:r.paid_by, note:r.note||"" });
+const txToRow = (t,hid) => ({ household_id:hid, occurred_on:t.date, amount:t.amount, currency:t.currency, rate:t.rate, amount_primary:t.czk, category:t.category, paid_by:t.by, note:t.note||"" });
+const Splash = ({text}) => <div className="min-h-screen flex items-center justify-center text-stone-600">{text||"Loading…"}</div>;
+
+function Bar({pct,color}) { return <div className="h-3 rounded-full bg-stone-200 overflow-hidden"><div className="h-3 rounded-full" style={{width:Math.min(pct,100)+"%",background:color}}/></div>; }
+const Card = ({title,children}) => <section className="bg-white rounded-2xl p-4 shadow-sm border border-stone-200 mb-4">{title && <h2 className="font-semibold text-lg mb-3">{title}</h2>}{children}</section>;
+const Chip = ({on,onClick,children}) => <button onClick={onClick} className={"px-3 py-2 rounded-xl text-sm font-medium border "+(on?"bg-emerald-700 text-white border-emerald-700":"bg-white text-stone-700 border-stone-300")}>{children}</button>;
+
+function AddModal({st,close,save}) {
+  const [f,setF] = useState({amount:"",currency:"CZK",category:"Groceries",by:"m1",date:iso(0),note:""});
+  const [busy,setBusy] = useState(false);
+  const [err,setErr] = useState("");
+  const set = (k,v) => setF({...f,[k]:v});
+  const rate = st.rates[f.currency]; const czk = (parseFloat(f.amount)||0)*rate;
+  return <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center" onClick={close}>
+    <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[92vh] overflow-y-auto" onClick={e=>e.stopPropagation()}>
+      <div className="flex justify-between items-center mb-3"><h2 className="text-xl font-bold">Add expense</h2><button onClick={close} className="text-2xl px-2" aria-label="Close">×</button></div>
+      <div className="flex gap-2 mb-1">
+        <input autoFocus type="number" inputMode="decimal" placeholder="0.00" value={f.amount} onChange={e=>set("amount",e.target.value)} className="flex-1 min-w-0 text-3xl font-bold border-2 border-stone-300 rounded-xl px-3 py-2 focus:border-emerald-700 outline-none"/>
+        <div className="flex gap-1">{CURS.map(c=><Chip key={c} on={f.currency===c} onClick={()=>set("currency",c)}>{c}</Chip>)}</div>
+      </div>
+      <p className="text-sm text-stone-600 mb-4 h-5">{f.currency!=="CZK" && f.amount ? "≈ "+money(czk,"CZK")+" (1 "+f.currency+" = "+rate+" CZK)" : ""}</p>
+      <p className="text-sm font-medium mb-2">Category</p>
+      <div className="flex flex-wrap gap-2 mb-4">{Object.keys(CATS).map(c=><Chip key={c} on={f.category===c} onClick={()=>set("category",c)}>{CATS[c][0]} {c}</Chip>)}</div>
+      <p className="text-sm font-medium mb-2">Paid by</p>
+      <div className="flex gap-2 mb-4">{Object.keys(st.names).map(k=><Chip key={k} on={f.by===k} onClick={()=>set("by",k)}>{st.names[k]}</Chip>)}</div>
+      <div className="flex gap-2 mb-4">
+        <input type="date" value={f.date} onChange={e=>set("date",e.target.value)} className="border border-stone-300 rounded-xl px-3 py-2"/>
+        <input placeholder="Note (optional)" value={f.note} onChange={e=>set("note",e.target.value)} className="flex-1 min-w-0 border border-stone-300 rounded-xl px-3 py-2"/>
+      </div>
+      {err && <p className="text-sm text-red-700 mb-2">{err}</p>}
+      <button disabled={busy||!(parseFloat(f.amount)>0)} onClick={async()=>{ setBusy(true); setErr(""); const e=await save({date:f.date,amount:parseFloat(f.amount),currency:f.currency,rate,czk:Math.round(czk*100)/100,category:f.category,by:f.by,note:f.note}); if(e){ setErr(e); setBusy(false); } }} className="w-full py-4 rounded-2xl bg-emerald-700 text-white text-lg font-bold disabled:opacity-40">{busy?"Saving…":"Save expense"}</button>
+    </div>
+  </div>;
+}
+
+function Tracker({data:st, status, inviteCode, email, onSettings, onAdd, onSample, onClear, onSignOut}) {
+  const setSt = n => onSettings({names:n.names, rates:n.rates, budgets:n.budgets});
+  const [confirm,setConfirm] = useState(null);
+  const [copied,setCopied] = useState(false);
+  const [tab,setTab] = useState("home");
+  const [adding,setAdding] = useState(false);
+  const [fl,setFl] = useState({by:"all",cat:"all",cur:"all"});
+
+  const month = iso(0).slice(0,7);
+  const mtx = st.tx.filter(t=>t.date.startsWith(month));
+  const total = mtx.reduce((s,t)=>s+t.czk,0);
+  const byCat = useMemo(()=>{ const o={}; Object.keys(CATS).forEach(c=>o[c]=0); mtx.forEach(t=>{ o[t.category]=(o[t.category]||0)+t.czk; }); return o; },[st]);
+  const byWho = k => mtx.filter(t=>t.by===k).reduce((s,t)=>s+t.czk,0);
+
+  const insights = useMemo(()=>{
+    const out=[];
+    Object.keys(CATS).forEach(c=>{ const b=st.budgets[c]; if(b>0 && byCat[c]/b>=0.8){ const p=Math.round(byCat[c]/b*100); out.push({kind:p>=100?"over":"warn",icon:"⚠️",title:c+(p>=100?" is over budget":" is close to its limit"),text:"You have used "+p+"% of the monthly budget ("+money(byCat[c],"CZK")+" of "+money(b,"CZK")+").",o:p}); } });
+    const small = mtx.filter(t=>t.czk<300);
+    if(small.length>=3){ const sum=small.reduce((s,t)=>s+t.czk,0); const cc={}; small.forEach(t=>cc[t.category]=(cc[t.category]||0)+1); const top=Object.entries(cc).sort((a,b)=>b[1]-a[1])[0];
+      out.push({kind:"info",icon:"☕",title:"Small purchases are adding up",text:small.length+" purchases under 300 CZK this month total "+money(sum,"CZK")+". Most are in "+top[0]+" ("+top[1]+"). Worth a glance, no pressure.",o:50}); }
+    const wk={}; Object.keys(CATS).forEach(c=>wk[c]=[0,0]);
+    st.tx.forEach(t=>{ const d=daysAgo(t.date); if(d>=0&&d<7) wk[t.category][0]+=t.czk; else if(d>=7&&d<14) wk[t.category][1]+=t.czk; });
+    const g=Object.entries(wk).map(([c,[a,b]])=>({c,a,b,diff:a-b})).sort((x,y)=>y.diff-x.diff)[0];
+    if(g && g.diff>0) out.push({kind:"info",icon:"📈",title:g.c+" grew the most this week",text:money(g.a,"CZK")+" in the last 7 days"+(g.b>0?", up from "+money(g.b,"CZK")+" the week before.":", compared with nothing the week before."),o:40});
+    return out.sort((a,b)=>b.o-a.o);
+  },[st]);
+
+  const feed = st.tx.filter(t=>(fl.by==="all"||t.by===fl.by)&&(fl.cat==="all"||t.category===fl.cat)&&(fl.cur==="all"||t.currency===fl.cur)).sort((a,b)=>b.date.localeCompare(a.date));
+  const pctColor = p => p>=100?"#dc2626":p>=80?"#d97706":"#047857";
+  const Insight = ({i}) => <div className={"rounded-xl p-3 mb-2 border "+(i.kind==="over"?"bg-red-50 border-red-200":i.kind==="warn"?"bg-amber-50 border-amber-200":"bg-sky-50 border-sky-200")}><p className="font-semibold">{i.icon} {i.title}</p><p className="text-sm text-stone-700 mt-1">{i.text}</p></div>;
+  const colors = {m1:"#047857",m2:"#7c3aed",joint:"#d97706"};
+
+  return <div className="max-w-md mx-auto px-4 pt-4 pb-32">
+    <header className="mb-4 flex justify-between items-end"><div><p className="text-sm text-stone-600">{new Date().toLocaleDateString("en",{month:"long",year:"numeric"})}</p><h1 className="text-2xl font-bold">Household Money</h1></div>
+      <span className={"text-xs font-medium px-2 py-1 rounded-full "+(status==="ok"?"bg-emerald-100 text-emerald-800":status==="error"?"bg-red-100 text-red-800":"bg-stone-200 text-stone-700")}>{status==="ok"?"● Synced":status==="error"?"● Can't reach server":"Syncing…"}</span></header>
+
+    {tab==="home" && <>
+      <Card><p className="text-sm text-stone-600">Spent this month</p><p className="text-4xl font-bold mt-1">{money(total,"CZK")}</p><p className="text-sm text-stone-600 mt-1">{mtx.length} expenses, all shown in CZK</p></Card>
+      <Card title="Who spent what">
+        <div className="flex h-4 rounded-full overflow-hidden mb-3">{Object.keys(st.names).map(k=><div key={k} style={{width:(total?byWho(k)/total*100:0)+"%",background:colors[k]}}/>)}</div>
+        {Object.keys(st.names).map(k=><div key={k} className="flex justify-between items-center py-1.5"><span className="flex items-center gap-2"><span className="w-3 h-3 rounded-full" style={{background:colors[k]}}/>{st.names[k]}</span><span className="font-semibold">{money(byWho(k),"CZK")} <span className="text-stone-600 font-normal text-sm">({total?Math.round(byWho(k)/total*100):0}%)</span></span></div>)}
+      </Card>
+      <Card title="Spending by category">
+        {Object.keys(CATS).map(c=>{ const b=st.budgets[c], p=b?byCat[c]/b*100:0; return <div key={c} className="mb-3"><div className="flex justify-between text-sm mb-1"><span>{CATS[c][0]} {c}</span><span className="text-stone-700">{money(byCat[c],"CZK")} / {money(b,"CZK")}</span></div><Bar pct={p} color={pctColor(p)}/>{p>=80 && <p className="text-xs mt-1 font-medium" style={{color:pctColor(p)}}>{p>=100?"Over budget":"Over 80% used"}</p>}</div>; })}
+      </Card>
+      {insights.length>0 && <Card title="Worth a look">{insights.slice(0,2).map((i,x)=><Insight key={x} i={i}/>)}<button className="text-emerald-800 font-semibold text-sm" onClick={()=>setTab("insights")}>See all insights →</button></Card>}
+    </>}
+
+    {tab==="insights" && <Card title="Budget leak insights">
+      {insights.length ? insights.map((i,x)=><Insight key={x} i={i}/>) : <p className="text-stone-600">Nothing stands out right now. Nice and steady.</p>}
+      <p className="text-xs text-stone-600 mt-3">Checks: categories at 80% or more of budget, 3+ small purchases under 300 CZK, and the category that grew most week over week.</p>
+    </Card>}
+
+    {tab==="feed" && <>
+      <Card>
+        <div className="grid grid-cols-3 gap-2">
+          <select value={fl.by} onChange={e=>setFl({...fl,by:e.target.value})} className="border border-stone-300 rounded-xl px-2 py-2 text-sm bg-white"><option value="all">Everyone</option>{Object.keys(st.names).map(k=><option key={k} value={k}>{st.names[k]}</option>)}</select>
+          <select value={fl.cat} onChange={e=>setFl({...fl,cat:e.target.value})} className="border border-stone-300 rounded-xl px-2 py-2 text-sm bg-white"><option value="all">All categories</option>{Object.keys(CATS).map(c=><option key={c}>{c}</option>)}</select>
+          <select value={fl.cur} onChange={e=>setFl({...fl,cur:e.target.value})} className="border border-stone-300 rounded-xl px-2 py-2 text-sm bg-white"><option value="all">All currencies</option>{CURS.map(c=><option key={c}>{c}</option>)}</select>
+        </div>
+      </Card>
+      {feed.length===0 && <p className="text-center text-stone-600 py-8">No expenses match these filters.</p>}
+      {feed.map(t=><div key={t.id} className="bg-white rounded-2xl p-3 mb-2 border border-stone-200 flex items-center gap-3">
+        <div className="text-2xl">{CATS[t.category][0]}</div>
+        <div className="flex-1 min-w-0"><p className="font-medium truncate">{t.note||t.category}</p><p className="text-xs text-stone-600">{t.category} · {st.names[t.by]} · {t.date}</p></div>
+        <div className="text-right"><p className="font-bold">{money(t.amount,t.currency)}</p>{t.currency!=="CZK" && <p className="text-xs text-stone-600">{money(t.czk,"CZK")}</p>}</div>
+      </div>)}
+    </>}
+
+    {tab==="settings" && <>
+      <Card title="Exchange rates (1 unit = ? CZK)">
+        {["EUR","USD"].map(c=><label key={c} className="flex items-center justify-between mb-2">{c}<input type="number" step="0.01" value={st.rates[c]} onChange={e=>setSt({...st,rates:{...st.rates,[c]:parseFloat(e.target.value)||0}})} className="w-28 border border-stone-300 rounded-xl px-3 py-2 text-right"/></label>)}
+        <p className="text-xs text-stone-600">Changing a rate only affects new expenses. Each saved expense keeps the rate it was entered with.</p>
+      </Card>
+      <Card title="Household members">
+        {Object.keys(st.names).map(k=><input key={k} value={st.names[k]} onChange={e=>setSt({...st,names:{...st.names,[k]:e.target.value}})} className="w-full border border-stone-300 rounded-xl px-3 py-2 mb-2"/>)}
+      </Card>
+      <Card title="Monthly budgets (CZK)">
+        {Object.keys(CATS).map(c=><label key={c} className="flex items-center justify-between mb-2 text-sm">{CATS[c][0]} {c}<input type="number" value={st.budgets[c]} onChange={e=>setSt({...st,budgets:{...st.budgets,[c]:parseFloat(e.target.value)||0}})} className="w-28 border border-stone-300 rounded-xl px-3 py-2 text-right"/></label>)}
+      </Card>
+      <Card title="Household">
+        <p className="text-sm text-stone-600 mb-1">Invite code for your partner</p>
+        <div className="flex gap-2 mb-3"><code className="flex-1 text-2xl font-bold tracking-widest bg-stone-100 rounded-xl px-3 py-2 text-center">{inviteCode}</code>
+          <button className="px-4 rounded-xl border border-stone-300 font-medium" onClick={()=>{ try{ navigator.clipboard.writeText(inviteCode); }catch(e){} setCopied(true); setTimeout(()=>setCopied(false),1500); }}>{copied?"Copied":"Copy"}</button></div>
+        <p className="text-xs text-stone-600 mb-3">Signed in as {email}</p>
+        <button className="w-full py-3 rounded-xl border border-stone-300 font-medium" onClick={onSignOut}>Sign out</button>
+      </Card>
+      <Card title="Data">
+        {confirm ? <>
+          <p className="mb-3 font-medium">{confirm==="sample"?"Replace all expenses with the 12 sample ones?":"Remove all expenses for the whole household?"}</p>
+          <div className="flex gap-2"><button className="flex-1 py-3 rounded-xl border border-stone-300 font-medium" onClick={()=>setConfirm(null)}>Cancel</button>
+            <button className="flex-1 py-3 rounded-xl bg-red-700 text-white font-medium" onClick={async()=>{ const c=confirm; setConfirm(null); if(c==="sample") await onSample(); else await onClear(); }}>Yes, do it</button></div>
+        </> : <>
+          <button className="w-full py-3 rounded-xl border border-stone-300 font-medium mb-2" onClick={()=>setConfirm("sample")}>Reset to sample data</button>
+          <button className="w-full py-3 rounded-xl border border-red-300 text-red-700 font-medium" onClick={()=>setConfirm("clear")}>Clear sample data</button>
+        </>}
+      </Card>
+    </>}
+
+    <button onClick={()=>setAdding(true)} aria-label="Add expense" className="fixed right-5 z-40 w-16 h-16 rounded-full bg-emerald-700 text-white text-4xl shadow-lg" style={{bottom:"calc(env(safe-area-inset-bottom,0px) + 84px)"}}>+</button>
+    <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-stone-200 z-30" style={{paddingBottom:"env(safe-area-inset-bottom,0px)"}}>
+      <div className="max-w-md mx-auto grid grid-cols-4">
+        {[["home","🏠","Home"],["insights","💡","Insights"],["feed","🧾","Activity"],["settings","⚙️","Settings"]].map(([k,i,l])=><button key={k} onClick={()=>setTab(k)} className={"py-3 text-xs "+(tab===k?"font-bold text-emerald-800":"text-stone-600")}><div className="text-xl">{i}</div>{l}</button>)}
+      </div>
+    </nav>
+    {adding && <AddModal st={st} close={()=>setAdding(false)} save={async t=>{ const e=await onAdd(t); if(!e) setAdding(false); return e; }}/>}
+  </div>;
+}
+function AuthScreen() {
+  const [email,setEmail] = useState("");
+  const [sent,setSent] = useState(false);
+  const [code,setCode] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [err,setErr] = useState("");
+  const send = async () => {
+    setBusy(true); setErr("");
+    const { error } = await sb.auth.signInWithOtp({ email:email.trim(), options:{ emailRedirectTo: window.location.href.split("#")[0] } });
+    setBusy(false);
+    if (error) setErr(error.message); else setSent(true);
+  };
+  const verify = async () => {
+    setBusy(true); setErr("");
+    const { error } = await sb.auth.verifyOtp({ email:email.trim(), token:code.trim(), type:"email" });
+    setBusy(false);
+    if (error) setErr(error.message);
+  };
+  return <div className="max-w-md mx-auto px-4 pt-16">
+    <div className="text-5xl mb-3">💶</div>
+    <h1 className="text-3xl font-bold mb-1">Household Money</h1>
+    <p className="text-stone-600 mb-6">Sign in with your email. We'll send you a link, no password needed.</p>
+    {!sent ? <>
+      <input type="email" autoFocus placeholder="you@example.com" value={email} onChange={e=>setEmail(e.target.value)} className="w-full border-2 border-stone-300 rounded-xl px-4 py-3 text-lg mb-3 focus:border-emerald-700 outline-none"/>
+      <button disabled={busy||!email.includes("@")} onClick={send} className="w-full py-4 rounded-2xl bg-emerald-700 text-white text-lg font-bold disabled:opacity-40">{busy?"Sending…":"Send me a sign-in link"}</button>
+    </> : <>
+      <Card><p className="font-semibold mb-1">Check your email</p><p className="text-sm text-stone-700">We sent a link to {email}. Open it on this device to sign in.</p></Card>
+      <p className="text-sm text-stone-600 mb-2">If your email shows a code instead, type it here:</p>
+      <div className="flex gap-2"><input inputMode="numeric" placeholder="Code" value={code} onChange={e=>setCode(e.target.value)} className="flex-1 min-w-0 border-2 border-stone-300 rounded-xl px-4 py-3 text-lg"/>
+        <button disabled={busy||code.length<6} onClick={verify} className="px-5 rounded-xl bg-emerald-700 text-white font-bold disabled:opacity-40">Verify</button></div>
+      <button className="text-sm text-emerald-800 font-semibold mt-4" onClick={()=>{ setSent(false); setErr(""); }}>Use a different email</button>
+    </>}
+    {err && <p className="text-sm text-red-700 mt-3">{err}</p>}
+    <details className="mt-10 text-xs text-stone-600" open><summary className="cursor-pointer font-medium">Setup help: this page's address</summary>
+      <p className="mt-2">In Supabase, go to Authentication, then URL Configuration, and add this to Redirect URLs:</p>
+      <code className="block bg-stone-100 rounded-lg p-2 mt-1 break-all select-all">{window.location.origin==='null'?window.location.href.split('#')[0]:window.location.origin+'/**'}</code>
+      <p className="mt-2">Full address of this page:</p>
+      <code className="block bg-stone-100 rounded-lg p-2 mt-1 break-all select-all">{window.location.href.split('#')[0]}</code>
+    </details>
+  </div>;
+}
+
+function Onboard({onDone, email}) {
+  const [name,setName] = useState("Our household");
+  const [code,setCode] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [err,setErr] = useState("");
+  const run = async (fn,args) => { setBusy(true); setErr(""); const { error } = await sb.rpc(fn,args); if (error) { setErr(error.message.includes("invalid invite")?"That code doesn't match a household.":error.message); setBusy(false); } else onDone(); };
+  return <div className="max-w-md mx-auto px-4 pt-12 pb-12">
+    <h1 className="text-2xl font-bold mb-1">Welcome</h1>
+    <p className="text-stone-600 mb-6 text-sm">Signed in as {email}. Set up your household, or join your partner's.</p>
+    <Card title="Start a new household">
+      <input value={name} onChange={e=>setName(e.target.value)} className="w-full border border-stone-300 rounded-xl px-3 py-3 mb-3"/>
+      <button disabled={busy} onClick={()=>run("create_household",{p_name:name})} className="w-full py-3 rounded-xl bg-emerald-700 text-white font-bold disabled:opacity-40">Create household</button>
+    </Card>
+    <Card title="Join with an invite code">
+      <input placeholder="e.g. 3fa91c2d" value={code} onChange={e=>setCode(e.target.value)} className="w-full border border-stone-300 rounded-xl px-3 py-3 mb-3 tracking-widest"/>
+      <button disabled={busy||code.trim().length<4} onClick={()=>run("join_household",{p_code:code})} className="w-full py-3 rounded-xl border border-emerald-700 text-emerald-800 font-bold disabled:opacity-40">Join household</button>
+    </Card>
+    {err && <p className="text-sm text-red-700">{err}</p>}
+    <button className="text-sm text-stone-600 mt-4" onClick={()=>sb.auth.signOut()}>Sign out</button>
+  </div>;
+}
+
+function Household({hh, user}) {
+  const [settings,setSettings] = useState({ names:{...DEF.names,...(hh.settings&&hh.settings.names)}, rates:{...DEF.rates,...(hh.settings&&hh.settings.rates)}, budgets:{...DEF.budgets,...(hh.settings&&hh.settings.budgets)} });
+  const [tx,setTx] = useState([]);
+  const [status,setStatus] = useState("loading");
+  const timer = useRef(null);
+
+  const fetchTx = async () => {
+    const { data, error } = await sb.from("transactions").select("*").eq("household_id",hh.id).order("occurred_on",{ascending:false}).limit(2000);
+    if (error) { setStatus("error"); return; }
+    setTx(data.map(rowToTx)); setStatus("ok");
+  };
+  useEffect(()=>{
+    fetchTx();
+    const ch = sb.channel("tx-"+hh.id).on("postgres_changes",{event:"*",schema:"public",table:"transactions",filter:"household_id=eq."+hh.id},()=>fetchTx()).subscribe();
+    const onVis = () => { if (!document.hidden) fetchTx(); };
+    document.addEventListener("visibilitychange",onVis);
+    return ()=>{ sb.removeChannel(ch); document.removeEventListener("visibilitychange",onVis); };
+  },[hh.id]);
+
+  const onSettings = patch => {
+    const n = {...settings,...patch};
+    setSettings(n);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(async()=>{ const { error } = await sb.from("households").update({settings:n}).eq("id",hh.id); setStatus(error?"error":"ok"); },600);
+  };
+  const onAdd = async t => {
+    const { data, error } = await sb.from("transactions").insert(txToRow(t,hh.id)).select().single();
+    if (error) { setStatus("error"); return "Couldn't save. Check your connection and try again."; }
+    setTx(prev=>[rowToTx(data),...prev.filter(x=>x.id!==data.id)]); setStatus("ok"); return null;
+  };
+  const onClear = async () => {
+    const { error } = await sb.from("transactions").delete().eq("household_id",hh.id);
+    if (error) setStatus("error"); else { setTx([]); setStatus("ok"); }
+  };
+  const onSample = async () => {
+    const d1 = await sb.from("transactions").delete().eq("household_id",hh.id);
+    if (d1.error) { setStatus("error"); return; }
+    const rows = sample().tx.map(t=>txToRow(t,hh.id));
+    const { error } = await sb.from("transactions").insert(rows);
+    if (error) setStatus("error"); else fetchTx();
+  };
+  const data = useMemo(()=>({...settings, tx}),[settings,tx]);
+  return <Tracker data={data} status={status} inviteCode={hh.invite_code} email={user.email} onSettings={onSettings} onAdd={onAdd} onSample={onSample} onClear={onClear} onSignOut={()=>sb.auth.signOut()}/>;
+}
+
+function Root() {
+  const [session,setSession] = useState(undefined);
+  const [hh,setHh] = useState(undefined);
+  const [loadErr,setLoadErr] = useState("");
+  useEffect(()=>{
+    sb.auth.getSession().then(({data})=>setSession(data.session));
+    const { data:{ subscription } } = sb.auth.onAuthStateChange((_e,s)=>setSession(s));
+    return ()=>subscription.unsubscribe();
+  },[]);
+  const loadHh = async () => {
+    const { data, error } = await sb.from("households").select("*").order("created_at").limit(1);
+    if (error) { setLoadErr(error.message); return; }
+    setLoadErr(""); setHh(data && data[0] ? data[0] : null);
+  };
+  const uid = session && session.user ? session.user.id : null;
+  useEffect(()=>{ if (uid) loadHh(); else setHh(undefined); },[uid]);
+  if (session===undefined) return <Splash/>;
+  if (!session) return <AuthScreen/>;
+  if (loadErr) return <div className="max-w-md mx-auto px-4 pt-16"><p className="text-red-700 mb-3">Couldn't load your household: {loadErr}</p><button className="px-4 py-2 rounded-xl border border-stone-300" onClick={loadHh}>Try again</button></div>;
+  if (hh===undefined) return <Splash/>;
+  if (!hh) return <Onboard email={session.user.email} onDone={loadHh}/>;
+  return <Household key={hh.id} hh={hh} user={session.user}/>;
+}
+ReactDOM.createRoot(document.getElementById("root")).render(<Root/>);
+</script>
+</body>
+</html>
